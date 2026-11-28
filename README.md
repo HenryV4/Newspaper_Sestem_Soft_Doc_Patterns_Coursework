@@ -139,7 +139,7 @@
 21. `team_members` — прийняті учасники команди: зв'язок підписки власника з підпискою учасника.
 
 ### ER-діаграма бази даних
-<img width="1210" height="1135" alt="news_platform" src="https://github.com/user-attachments/assets/6c0474fb-2cf8-4855-b3be-77274d89aa4f" />
+<img width="1679" height="1196" alt="image" src="https://github.com/user-attachments/assets/c7fd438a-d974-4d35-b2c8-93d51638cd17" />
 
 ---
 
