@@ -7,6 +7,9 @@ PRAGMA foreign_keys = OFF;
 
 DROP TABLE IF EXISTS article_reports;
 DROP TABLE IF EXISTS payment_transactions;
+DROP TABLE IF EXISTS team_members;
+DROP TABLE IF EXISTS team_invitations;
+DROP TABLE IF EXISTS student_verifications;
 DROP TABLE IF EXISTS advertisements;
 DROP TABLE IF EXISTS notifications;
 DROP TABLE IF EXISTS author_subscriptions;
@@ -50,6 +53,11 @@ CREATE TABLE user_profiles (
     is_email_subscribed BOOLEAN NOT NULL DEFAULT 1,
     is_push_enabled BOOLEAN NOT NULL DEFAULT 1,
     is_daily_digest_enabled BOOLEAN NOT NULL DEFAULT 1,
+    digest_mode VARCHAR(12) NOT NULL DEFAULT 'SCHEDULED' CHECK (digest_mode IN ('SCHEDULED', 'ON_LOGIN', 'MANUAL')),
+    digest_hour INTEGER NOT NULL DEFAULT 8 CHECK (digest_hour BETWEEN 0 AND 23),
+    digest_minute INTEGER NOT NULL DEFAULT 0 CHECK (digest_minute BETWEEN 0 AND 59),
+    timezone VARCHAR(60) NOT NULL DEFAULT 'UTC',
+    last_digest_at DATETIME,
     push_token VARCHAR(255)
 );
 
@@ -89,6 +97,42 @@ CREATE TABLE subscriptions (
     status VARCHAR(20) NOT NULL CHECK (status IN ('ACTIVE', 'EXPIRED', 'CANCELLED')),
     start_date DATETIME NOT NULL,
     end_date DATETIME NOT NULL
+);
+
+-- 6b. Student verification (admin reviews the uploaded student ID before the STUDENT plan can be bought)
+CREATE TABLE student_verifications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    document_file VARCHAR(100) NOT NULL,
+    document_name VARCHAR(150),
+    mime_type VARCHAR(50) NOT NULL,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    reject_reason VARCHAR(500),
+    submitted_at DATETIME NOT NULL,
+    reviewed_at DATETIME,
+    reviewed_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
+-- 6c. Corporate Team: invitations sent by the team owner and the accepted members.
+-- A member gets their own subscription row (same plan, same end date); team_members links it to the owner's one.
+CREATE TABLE team_invitations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    invitee_email VARCHAR(255) NOT NULL,
+    token VARCHAR(64) NOT NULL UNIQUE,
+    status VARCHAR(20) NOT NULL DEFAULT 'PENDING' CHECK (status IN ('PENDING', 'ACCEPTED', 'DECLINED', 'CANCELLED')),
+    created_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    responded_at DATETIME
+);
+
+CREATE TABLE team_members (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_subscription_id INTEGER NOT NULL REFERENCES subscriptions(id) ON DELETE CASCADE,
+    member_subscription_id INTEGER NOT NULL UNIQUE REFERENCES subscriptions(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    joined_at DATETIME NOT NULL
 );
 
 -- 7. Payment Transactions (Facade Pattern: PaymentFacade & Admin Audit)
@@ -199,6 +243,8 @@ CREATE TABLE notifications (
     title VARCHAR(200) NOT NULL,
     message TEXT NOT NULL,
     is_read BOOLEAN NOT NULL DEFAULT 0,
+    kind VARCHAR(30) NOT NULL DEFAULT 'GENERAL',  -- ARTICLE, BREAKING, DIGEST, TEAM_INVITE, TEAM, STUDENT, SUBSCRIPTION, JOURNALIST, GENERAL
+    data TEXT,                                    -- JSON: { link, stories: [{ id, title, thumbnail }] }
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -282,7 +328,8 @@ INSERT INTO subscription_plans (name, plan_type, price, duration_days, max_seats
 ('Premium Monthly', 'PREMIUM', 9.99, 30, 1, TRUE, TRUE, TRUE),
 ('Premium Annual', 'PREMIUM', 89.99, 365, 1, TRUE, TRUE, TRUE),
 ('Corporate Team', 'CORPORATE', 199.99, 365, 10, TRUE, TRUE, TRUE),
-('Legacy Student Plan', 'STUDENT', 4.99, 30, 1, TRUE, TRUE, FALSE);
+('Legacy Student Plan', 'STUDENT', 4.99, 30, 1, TRUE, TRUE, FALSE),
+('Student Plan', 'STUDENT', 4.99, 30, 1, TRUE, TRUE, TRUE);
 
 -- 6. SUBSCRIPTIONS
 INSERT INTO subscriptions (user_id, plan_id, status, start_date, end_date) VALUES
@@ -290,7 +337,10 @@ INSERT INTO subscriptions (user_id, plan_id, status, start_date, end_date) VALUE
 (8, 4, 'ACTIVE', '2026-06-15 14:30:00', '2027-06-15 14:30:00'),
 (9, 3, 'EXPIRED', '2026-09-10 09:00:00', '2026-10-10 09:00:00'),
 (10, 2, 'CANCELLED', '2026-10-20 12:00:00', '2026-11-20 12:00:00'),
-(11, 1, 'ACTIVE', '2026-06-22 13:50:00', '2036-06-22 13:50:00');
+(11, 1, 'ACTIVE', '2026-06-22 13:50:00', '2036-06-22 13:50:00'),
+-- Business rule: an article may be premium only if its author holds an ACTIVE subscription with premium access.
+-- Sarah Jenkins (user 4) is the only premium journalist; David, Marcus and Elena are regular journalists.
+(4, 4, 'ACTIVE', '2026-11-05 09:00:00', '2027-11-05 09:00:00');
 
 -- 7. PAYMENT TRANSACTIONS
 INSERT INTO payment_transactions (user_id, subscription_id, transaction_type, amount, status, gateway_transaction_id, last_four_digits, created_at) VALUES
@@ -298,7 +348,8 @@ INSERT INTO payment_transactions (user_id, subscription_id, transaction_type, am
 (8, 2, 'SUBSCRIPTION', 89.99, 'SUCCESS', 'gw_tx_900102', '8819', '2026-06-15 14:30:12'),
 (9, 3, 'SUBSCRIPTION', 9.99, 'SUCCESS', 'gw_tx_900103', '1044', '2026-09-10 09:00:08'),
 (10, 4, 'SUBSCRIPTION', 3.99, 'SUCCESS', 'gw_tx_900104', '5521', '2026-10-20 12:00:03'),
-(3, NULL, 'PAYOUT', 450.00, 'SUCCESS', 'gw_po_700201', '3390', '2026-11-15 16:00:00');
+(3, NULL, 'PAYOUT', 250.00, 'SUCCESS', 'gw_po_700201', '3390', '2026-11-15 16:00:00'),
+(4, 6, 'SUBSCRIPTION', 89.99, 'SUCCESS', 'gw_tx_900105', '7733', '2026-11-05 09:00:05');
 
 -- 8. ARTICLES (1-12 PUBLISHED, 13-14 DRAFT, 15 ARCHIVED)
 INSERT INTO articles (author_id, category_id, title, slug, summary, content, is_premium, is_breaking, status, views_count, likes_count, dislikes_count, published_at, created_at) VALUES
@@ -320,7 +371,7 @@ INSERT INTO articles (author_id, category_id, title, slug, summary, content, is_
 (5, 8, 'Central Bank Rate Cuts and Sovereign Bond Yields: Q4 Global Outlook', 'central-bank-rates-q4-outlook',
  'Institutional investors are repositioning portfolios as inflation stabilizes across major G7 economies.',
  'With benchmark interest rates entering a predictable easing cycle, capital flows are rotating back into growth equities and emerging market debt. Our macro desk models three yield-curve scenarios for institutional and retail investors...',
- TRUE, FALSE, 'PUBLISHED', 840, 76, 4, '2026-11-13 07:45:00', '2026-11-12 22:10:00'),
+ FALSE, FALSE, 'PUBLISHED', 840, 76, 4, '2026-11-13 07:45:00', '2026-11-12 22:10:00'),
 
 (5, 9, 'European AI Infrastructure Startups Raise Record $4.2B in Seed and Series A', 'european-ai-startups-funding-2026',
  'Developer tooling, synthetic data platforms, and sovereign compute providers lead the latest venture wave.',
@@ -335,7 +386,7 @@ INSERT INTO articles (author_id, category_id, title, slug, summary, content, is_
 (6, 11, 'Telemetry Deep Dive: How New Active Aero Rules Changed Cornering Speeds in F1', 'f1-active-aero-telemetry-analysis',
  'Exclusive lap-time sector comparisons reveal which constructors mastered low-drag straightline efficiency.',
  'Using corner-by-corner speed traces and energy recovery deployment charts, we analyze why two midfield teams closed the qualifying gap by four-tenths of a second on high-downforce circuits...',
- TRUE, FALSE, 'PUBLISHED', 1310, 112, 3, '2026-11-16 13:00:00', '2026-11-16 09:10:00'),
+ FALSE, FALSE, 'PUBLISHED', 1310, 112, 3, '2026-11-16 13:00:00', '2026-11-16 09:10:00'),
 
 (6, 12, 'Lunar South Pole Relay Satellites Enter Final Orbit Ahead of Rover Landing', 'lunar-relay-satellites-orbit',
  'Continuous high-bandwidth laser communications are now active for upcoming surface missions.',
@@ -350,7 +401,7 @@ INSERT INTO articles (author_id, category_id, title, slug, summary, content, is_
 (3, 5, 'Benchmarking Autonomous Coding Agents on Real-World Legacy Repositories', 'benchmarking-coding-agents-2026',
  'We tested five leading coding agents on multi-file refactoring, SQL optimization, and unit test generation.',
  'While single-file code completion is largely solved, multi-repository dependency resolution remains a major differentiator. Full benchmark tables, token cost metrics, and failure mode analysis inside...',
- TRUE, FALSE, 'PUBLISHED', 1540, 139, 6, '2026-11-18 11:00:00', '2026-11-17 19:45:00'),
+ FALSE, FALSE, 'PUBLISHED', 1540, 139, 6, '2026-11-18 11:00:00', '2026-11-17 19:45:00'),
 
 (5, 8, 'Semiconductor Supply Chain Diversification: New Fab Capacities Come Online', 'semiconductor-fab-capacities-2026',
  'Packaging bottlenecks ease as new automated assembly facilities begin volume production.',
@@ -360,7 +411,7 @@ INSERT INTO articles (author_id, category_id, title, slug, summary, content, is_
 (3, 7, 'Open-Source 3D Rendering Engines: Benchmarking Real-Time Path Tracing in Animation', 'open-source-3d-rendering-benchmarks-2026',
  'How modern GPU-accelerated open-source render pipelines cut frame generation times for independent animation studios.',
  'Rendering complex fur simulation, subsurface scattering, and dynamic foliage once required massive proprietary render farms. Using classic open-source 3D production benchmarks like Big Buck Bunny, graphics engineers demonstrate how modern denoising algorithms and compute shaders achieve cinema-grade frame rates on single workstations...',
- TRUE, FALSE, 'PUBLISHED', 1180, 105, 2, '2026-11-19 08:00:00', '2026-11-18 21:30:00'),
+ FALSE, FALSE, 'PUBLISHED', 1180, 105, 2, '2026-11-19 08:00:00', '2026-11-18 21:30:00'),
 
 (3, 7, 'Designing Resilient Event-Driven Pipelines with Apache Kafka and Outbox Pattern', 'kafka-outbox-pattern-guide',
  'Draft guide on eliminating dual-write inconsistencies in high-throughput backend services.',
@@ -494,9 +545,46 @@ INSERT INTO notifications (user_id, channel, title, message, is_read, created_at
 
 -- 17. ADVERTISEMENTS
 INSERT INTO advertisements (advertiser_name, title, banner_url, target_url, placement, category_id, impressions_count, clicks_count, is_active, start_date, end_date) VALUES
-('CloudScale GPU', 'Deploy Dedicated H200 Clusters in 60 Seconds — Get $200 Free Credit', 'https://picsum.photos/id/20/728/90', 'https://example.com/promo/cloudscale-gpu', 'TOP_BANNER', 1, 18420, 612, TRUE, '2026-11-01 00:00:00', '2026-12-31 23:59:59'),
+('CloudScale GPU', 'Deploy Dedicated H200 Clusters in 60 Seconds — Get $200 Free Credit', 'https://picsum.photos/id/20/900/300', 'https://example.com/promo/cloudscale-gpu', 'TOP_BANNER', 1, 18420, 612, TRUE, '2026-11-01 00:00:00', '2026-12-31 23:59:59'),
 ('ZeroTrust Shield', 'Automated SBOM & Container Vulnerability Scanning for DevSecOps Teams', 'https://picsum.photos/id/48/300/250', 'https://example.com/promo/zerotrust-shield', 'SIDEBAR', 6, 9350, 284, TRUE, '2026-11-05 00:00:00', '2026-12-15 23:59:59'),
 ('FinPulse Terminal', 'Real-Time Sovereign Yield Curves & Institutional Macro Analytics', 'https://picsum.photos/id/160/600/200', 'https://example.com/promo/finpulse', 'IN_ARTICLE', 2, 12100, 405, TRUE, '2026-11-01 00:00:00', '2026-12-20 23:59:59'),
 ('PitchVision Pro', 'Next-Gen Tactical Video Analysis Software for Football Academies', 'https://picsum.photos/id/1058/300/250', 'https://example.com/promo/pitchvision', 'SIDEBAR', 3, 7640, 198, TRUE, '2026-11-10 00:00:00', '2026-12-10 23:59:59'),
-('Nordic Roasters', 'Specialty Single-Origin Coffee Subscription — 25% Off Your First Box', 'https://picsum.photos/id/42/728/90', 'https://example.com/promo/nordic-coffee', 'TOP_BANNER', NULL, 25890, 930, TRUE, '2026-10-15 00:00:00', '2026-12-31 23:59:59'),
+('Nordic Roasters', 'Specialty Single-Origin Coffee Subscription — 25% Off Your First Box', 'https://picsum.photos/id/42/900/300', 'https://example.com/promo/nordic-coffee', 'TOP_BANNER', NULL, 25890, 930, TRUE, '2026-10-15 00:00:00', '2026-12-31 23:59:59'),
 ('DevConf Europe 2026', 'Early Bird Tickets for Europe''s Largest Software Architecture Summit', 'https://picsum.photos/id/119/600/200', 'https://example.com/promo/devconf-2026', 'IN_ARTICLE', 7, 14200, 510, FALSE, '2026-09-01 00:00:00', '2026-10-31 23:59:59');
+
+-- 18. DEMO: a FULL Corporate Team (to show the 10-place limit)
+-- Emma Davis owns a Corporate Team subscription with 10 of 10 places used:
+-- 1 accepted member (Ethan Brown, who gives up his Free tier) + 9 open invitations to fictional addresses.
+-- Log in as emma.davis@yahoo.com and try "Add team member": the team is full.
+INSERT INTO subscriptions (user_id, plan_id, status, start_date, end_date)
+SELECT 10, id, 'ACTIVE', '2026-11-20 12:00:00', '2027-11-20 12:00:00'
+FROM subscription_plans WHERE plan_type = 'CORPORATE' AND is_active = 1 ORDER BY id LIMIT 1;
+
+INSERT INTO payment_transactions (user_id, subscription_id, transaction_type, amount, status, gateway_transaction_id, last_four_digits, created_at)
+SELECT 10, s.id, 'SUBSCRIPTION', p.price, 'SUCCESS', 'gw_tx_900106', '5521', '2026-11-20 12:00:05'
+FROM subscriptions s JOIN subscription_plans p ON p.id = s.plan_id
+WHERE s.user_id = 10 AND s.status = 'ACTIVE' ORDER BY s.id DESC LIMIT 1;
+
+UPDATE subscriptions SET status = 'CANCELLED' WHERE user_id = 11 AND status = 'ACTIVE';
+INSERT INTO subscriptions (user_id, plan_id, status, start_date, end_date)
+SELECT 11, plan_id, 'ACTIVE', '2026-11-21 09:00:00', end_date
+FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1;
+
+INSERT INTO team_members (owner_subscription_id, member_subscription_id, user_id, joined_at)
+SELECT (SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1),
+       (SELECT id FROM subscriptions WHERE user_id = 11 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1),
+       11, '2026-11-21 09:00:00';
+
+INSERT INTO team_invitations (owner_subscription_id, owner_user_id, invitee_email, token, status, created_at, expires_at) VALUES
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member1@example.com', 'd3m001a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member2@example.com', 'd3m002a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member3@example.com', 'd3m003a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member4@example.com', 'd3m004a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member5@example.com', 'd3m005a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member6@example.com', 'd3m006a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member7@example.com', 'd3m007a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member8@example.com', 'd3m008a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00'),
+((SELECT id FROM subscriptions WHERE user_id = 10 AND status = 'ACTIVE' ORDER BY id DESC LIMIT 1), 10, 'team.member9@example.com', 'd3m009a1b2c3d4e5f60718293a4b5c6d7e8f', 'PENDING', '2026-11-20 12:30:00', '2036-01-01 00:00:00');
+
+-- Seed version marker: the backend re-creates older databases when this differs from config.seedVersion.
+PRAGMA user_version = 2;
